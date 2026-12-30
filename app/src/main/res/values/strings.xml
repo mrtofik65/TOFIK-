@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">TOFIK AI</string>
+    <string name="accessibility_service_label">TOFIK AI Voice Screen Control</string>
+    <string name="accessibility_service_description">Allows TOFIK AI to tap buttons, scroll pages, type into focused fields, and navigate Back/Home/Recents when you speak voice commands. Screen content is processed only on your device and never uploaded.</string>
 </resources>

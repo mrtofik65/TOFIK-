@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -33,7 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.assistant.ResolvedContact
+import com.example.ui.PendingSafetyAction
 import com.example.ui.theme.AmberListening
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.EmeraldGlow
@@ -41,20 +42,21 @@ import com.example.ui.theme.ForestCardElevated
 import com.example.ui.theme.ObsidianVoid
 
 @Composable
-fun CallConfirmationCard(
-    contact: ResolvedContact,
+fun SafetyConfirmationCard(
+    action: PendingSafetyAction,
     hasCallPermission: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isCall = action is PendingSafetyAction.Call
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("call_confirmation_card"),
+            .testTag("safety_confirmation_card"),
         shape = RoundedCornerShape(22.dp),
         color = ForestCardElevated,
-        border = BorderStroke(1.5.dp, AmberListening.copy(alpha = 0.7f)),
+        border = BorderStroke(1.5.dp, AmberListening.copy(alpha = 0.72f)),
         tonalElevation = 6.dp
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
@@ -70,29 +72,51 @@ fun CallConfirmationCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Person,
+                        imageVector = if (isCall) Icons.Rounded.Person else Icons.Rounded.TouchApp,
                         contentDescription = null,
                         tint = AmberListening,
                         modifier = Modifier.size(26.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Kya main call kar doon?",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AmberListening
-                    )
-                    Text(
-                        text = contact.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = contact.phoneNumber,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    when (action) {
+                        is PendingSafetyAction.Call -> {
+                            Text(
+                                text = "Kya main call kar doon?",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberListening
+                            )
+                            Text(
+                                text = action.contact.displayName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = action.contact.phoneNumber,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is PendingSafetyAction.ScreenTap -> {
+                            Text(
+                                text = "Sensitive Tap Confirmation",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberListening
+                            )
+                            Text(
+                                text = "Tap \"${action.label}\"?",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Yeh button action confirm karein",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
@@ -109,10 +133,11 @@ fun CallConfirmationCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (hasCallPermission) {
-                        "Safe confirmation active • \"Haan\" ya \"Nahi\" bolein"
+                    text = if (isCall) {
+                        if (hasCallPermission) "Safe confirmation • \"Haan\" ya \"Nahi\" bolein"
+                        else "Call permission off • Safe Dialer open hoga"
                     } else {
-                        "Call permission off • Safe Dialer open hoga"
+                        "Safety guard active • \"Haan\" ya \"Nahi\" bolein"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -130,7 +155,7 @@ fun CallConfirmationCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("cancel_call_button"),
+                        .testTag("cancel_action_button"),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, CoralAlert.copy(alpha = 0.7f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralAlert)
@@ -149,7 +174,7 @@ fun CallConfirmationCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("confirm_call_button"),
+                        .testTag("confirm_action_button"),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = EmeraldGlow,
@@ -157,12 +182,12 @@ fun CallConfirmationCard(
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Call,
+                        imageVector = if (isCall) Icons.Rounded.Call else Icons.Rounded.TouchApp,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Call Karo", style = MaterialTheme.typography.labelLarge)
+                    Text(if (isCall) "Call Karo" else "Tap Karo", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

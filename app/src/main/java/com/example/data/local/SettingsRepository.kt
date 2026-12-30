@@ -21,8 +21,15 @@ enum class LanguageMode(val label: String, val localeTag: String) {
     ENGLISH("English", "en-IN")
 }
 
+enum class AiEngineMode(val label: String, val shortTag: String) {
+    AUTO_GROK_FIRST("Auto (Grok → Built-in)", "AUTO"),
+    GROK_ONLY("Grok AI Only", "GROK"),
+    BUILTIN_ONLY("Built-in AI Only", "BUILT-IN")
+}
+
 data class AssistantSettings(
     val languageMode: LanguageMode = LanguageMode.AUTO,
+    val aiEngineMode: AiEngineMode = AiEngineMode.AUTO_GROK_FIRST,
     val continuousConversation: Boolean = false,
     val wakeWordEnabled: Boolean = false,
     val autoSpeakReplies: Boolean = true,
@@ -35,6 +42,7 @@ data class AssistantSettings(
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val LANGUAGE_MODE = stringPreferencesKey("language_mode")
+        val AI_ENGINE_MODE = stringPreferencesKey("ai_engine_mode")
         val CONTINUOUS_CONVERSATION = booleanPreferencesKey("continuous_conversation")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val AUTO_SPEAK_REPLIES = booleanPreferencesKey("auto_speak_replies")
@@ -47,8 +55,11 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<AssistantSettings> = context.tofikDataStore.data.map { prefs ->
         val langName = prefs[Keys.LANGUAGE_MODE] ?: LanguageMode.AUTO.name
         val lang = runCatching { LanguageMode.valueOf(langName) }.getOrDefault(LanguageMode.AUTO)
+        val engineName = prefs[Keys.AI_ENGINE_MODE] ?: AiEngineMode.AUTO_GROK_FIRST.name
+        val engine = runCatching { AiEngineMode.valueOf(engineName) }.getOrDefault(AiEngineMode.AUTO_GROK_FIRST)
         AssistantSettings(
             languageMode = lang,
+            aiEngineMode = engine,
             continuousConversation = prefs[Keys.CONTINUOUS_CONVERSATION] ?: false,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK_REPLIES] ?: true,
@@ -61,6 +72,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLanguageMode(mode: LanguageMode) {
         context.tofikDataStore.edit { it[Keys.LANGUAGE_MODE] = mode.name }
+    }
+
+    suspend fun setAiEngineMode(mode: AiEngineMode) {
+        context.tofikDataStore.edit { it[Keys.AI_ENGINE_MODE] = mode.name }
     }
 
     suspend fun setContinuousConversation(enabled: Boolean) {

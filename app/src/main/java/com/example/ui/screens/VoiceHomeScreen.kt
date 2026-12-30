@@ -34,16 +34,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Chat
-import androidx.compose.material.icons.rounded.FlashlightOff
-import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,8 +79,9 @@ import com.example.R
 import com.example.data.local.LanguageMode
 import com.example.ui.OrbMode
 import com.example.ui.TofikUiState
-import com.example.ui.components.CallConfirmationCard
 import com.example.ui.components.GlowingMicOrb
+import com.example.ui.components.LiveControlStrip
+import com.example.ui.components.SafetyConfirmationCard
 import com.example.ui.theme.AmberListening
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanSpeaking
@@ -93,8 +98,7 @@ private data class QuickChipItem(
     val id: String,
     val label: String,
     val command: String,
-    val icon: ImageVector,
-    val highlight: Boolean = false
+    val icon: ImageVector
 )
 
 @Composable
@@ -105,9 +109,16 @@ fun VoiceHomeScreen(
     onCycleLanguage: () -> Unit,
     onReplayReply: () -> Unit,
     onStopAudio: () -> Unit,
-    onConfirmCall: () -> Unit,
-    onCancelCall: () -> Unit,
+    onConfirmAction: () -> Unit,
+    onCancelAction: () -> Unit,
     onToggleTorch: () -> Unit,
+    onMediaPrev: () -> Unit,
+    onMediaPlayPause: () -> Unit,
+    onMediaNext: () -> Unit,
+    onVolumeDown: () -> Unit,
+    onToggleMute: () -> Unit,
+    onVolumeUp: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var typedInput by rememberSaveable { mutableStateOf("") }
@@ -115,15 +126,10 @@ fun VoiceHomeScreen(
     val scrollState = rememberScrollState()
 
     val quickChips = listOf(
+        QuickChipItem("ytmusic", "YT Music", "YouTube Music kholo", Icons.Rounded.MusicNote),
         QuickChipItem("yt", "YouTube", "YouTube kholo", Icons.Rounded.PlayCircle),
         QuickChipItem("wa", "WhatsApp", "WhatsApp kholo", Icons.Rounded.Chat),
-        QuickChipItem(
-            "torch",
-            if (uiState.isTorchOn) "Torch ON" else "Torch",
-            if (uiState.isTorchOn) "Torch off karo" else "Torch on karo",
-            if (uiState.isTorchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-            highlight = uiState.isTorchOn
-        ),
+        QuickChipItem("cam", "Camera", "Camera kholo", Icons.Rounded.Apps),
         QuickChipItem("time", "Time", "Time batao", Icons.Rounded.Schedule),
         QuickChipItem("date", "Date", "Aaj ki date batao", Icons.Rounded.CalendarToday),
         QuickChipItem("settings", "Settings", "Mobile settings kholo", Icons.Rounded.Settings)
@@ -135,7 +141,7 @@ fun VoiceHomeScreen(
             .background(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF071A0E),
+                        Color(0xFF061A0D),
                         ObsidianBg,
                         ObsidianVoid
                     )
@@ -148,15 +154,14 @@ fun VoiceHomeScreen(
                 .widthIn(max = 600.dp)
                 .align(Alignment.TopCenter)
         ) {
-            // Top branded bar
             TofikTopBar(
                 orbMode = uiState.orbMode,
                 isWakeWordRunning = uiState.isWakeWordRunning,
+                activeAiBadge = uiState.activeAiBadge,
                 languageMode = uiState.settings.languageMode,
                 onCycleLanguage = onCycleLanguage
             )
 
-            // Scrollable central hero stage
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -165,35 +170,89 @@ fun VoiceHomeScreen(
                     .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                // Safe call confirmation banner (when active)
+                // Unified safety confirmation card (Calls & Sensitive Screen Taps)
                 AnimatedVisibility(
-                    visible = uiState.pendingCall != null,
+                    visible = uiState.pendingSafetyAction != null,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
-                    uiState.pendingCall?.let { contact ->
+                    uiState.pendingSafetyAction?.let { action ->
                         Column {
-                            CallConfirmationCard(
-                                contact = contact,
+                            SafetyConfirmationCard(
+                                action = action,
                                 hasCallPermission = uiState.permissions.callPhone,
-                                onConfirm = onConfirmCall,
-                                onCancel = onCancelCall
+                                onConfirm = onConfirmAction,
+                                onCancel = onCancelAction
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                         }
                     }
                 }
 
-                // Glowing Microphone Centerpiece
+                // Inline Accessibility Enable prompt when user invoked a screen command without it
+                AnimatedVisibility(
+                    visible = uiState.needsAccessibilityPrompt && !uiState.isAccessibilityEnabled,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = ForestCardElevated,
+                            border = BorderStroke(1.dp, AmberListening.copy(alpha = 0.65f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccessibilityNew,
+                                        contentDescription = null,
+                                        tint = AmberListening,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Enable Accessibility Screen Control",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = AmberListening
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Turn on TOFIK AI in Android Accessibility Settings to unlock voice tap, scroll, type, and navigation.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = onOpenAccessibilitySettings,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldGlow,
+                                        contentColor = ObsidianVoid
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text("Open Accessibility Settings", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+
+                // Centerpiece Glowing Microphone Orb
                 GlowingMicOrb(
                     mode = uiState.orbMode,
                     rmsLevel = uiState.rmsLevel,
                     onClick = onMicClick
                 )
-
-                Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
                     text = uiState.statusHeadline,
@@ -208,7 +267,7 @@ fun VoiceHomeScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
 
                 Text(
                     text = uiState.statusSubtitle,
@@ -217,12 +276,12 @@ fun VoiceHomeScreen(
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Live user transcript pill
+                // Live transcript pill
                 AnimatedVisibility(
                     visible = uiState.liveTranscript.isNotBlank(),
                     enter = fadeIn() + expandVertically(),
@@ -257,7 +316,7 @@ fun VoiceHomeScreen(
                     }
                 }
 
-                // Assistant reply card OR calm welcome card
+                // Assistant reply or quick suggestions
                 if (uiState.latestAssistantText.isNotBlank()) {
                     AssistantResponseCard(
                         text = uiState.latestAssistantText,
@@ -271,16 +330,33 @@ fun VoiceHomeScreen(
                     WelcomeHintCard(onTryPrompt = onSubmitText)
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Quick actions strip label
+                // Compact live control strip: Torch, Media Transport, Volume & A11y status
+                LiveControlStrip(
+                    isTorchOn = uiState.isTorchOn,
+                    volumePercent = uiState.volumePercent,
+                    isMuted = uiState.isMuted,
+                    isAccessibilityEnabled = uiState.isAccessibilityEnabled,
+                    onToggleTorch = onToggleTorch,
+                    onMediaPrev = onMediaPrev,
+                    onMediaPlayPause = onMediaPlayPause,
+                    onMediaNext = onMediaNext,
+                    onVolumeDown = onVolumeDown,
+                    onToggleMute = onToggleMute,
+                    onVolumeUp = onVolumeUp,
+                    onAccessibilityClick = onOpenAccessibilitySettings
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "QUICK ACTIONS",
+                        text = "QUICK LAUNCH",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -291,7 +367,7 @@ fun VoiceHomeScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -303,19 +379,10 @@ fun VoiceHomeScreen(
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("quick_chip_${chip.id}"),
-                            onClick = {
-                                if (chip.id == "torch") {
-                                    onToggleTorch()
-                                } else {
-                                    onSubmitText(chip.command)
-                                }
-                            },
+                            onClick = { onSubmitText(chip.command) },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (chip.highlight) EmeraldContainer else ForestCard,
-                            border = BorderStroke(
-                                1.dp,
-                                if (chip.highlight) EmeraldGlow else ForestOutline
-                            )
+                            color = ForestCard,
+                            border = BorderStroke(1.dp, ForestOutline)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp),
@@ -325,23 +392,23 @@ fun VoiceHomeScreen(
                                 Icon(
                                     imageVector = chip.icon,
                                     contentDescription = chip.label,
-                                    tint = if (chip.highlight) MintNeon else EmeraldGlow,
+                                    tint = EmeraldGlow,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = chip.label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (chip.highlight) MintNeon else MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // Bottom text command / AI ask bar
+            // Bottom command / Grok AI ask bar
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -359,7 +426,7 @@ fun VoiceHomeScreen(
                         onValueChange = { typedInput = it },
                         placeholder = {
                             Text(
-                                text = "Ask TOFIK AI in Hindi or English...",
+                                text = "Ask ${uiState.activeAiBadge} or speak command...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -424,13 +491,14 @@ fun VoiceHomeScreen(
 private fun TofikTopBar(
     orbMode: OrbMode,
     isWakeWordRunning: Boolean,
+    activeAiBadge: String,
     languageMode: LanguageMode,
     onCycleLanguage: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -445,15 +513,42 @@ private fun TofikTopBar(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .border(1.2.dp, EmeraldGlow.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .border(1.2.dp, EmeraldGlow.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
             )
             Column {
-                Text(
-                    text = "TOFIK AI",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "TOFIK AI",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = EmeraldContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MintNeon,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                text = activeAiBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MintNeon
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -477,7 +572,7 @@ private fun TofikTopBar(
                             orbMode == OrbMode.LISTENING -> "LISTENING"
                             orbMode == OrbMode.THINKING -> "THINKING"
                             orbMode == OrbMode.SPEAKING -> "SPEAKING"
-                            orbMode == OrbMode.AWAITING_CONFIRM -> "CONFIRM CALL"
+                            orbMode == OrbMode.AWAITING_CONFIRM -> "CONFIRM ACTION"
                             orbMode == OrbMode.ERROR -> "CHECK ISSUE"
                             else -> "READY"
                         },
@@ -488,7 +583,6 @@ private fun TofikTopBar(
             }
         }
 
-        // Language mode pill (minimum 48dp touch target)
         Surface(
             onClick = onCycleLanguage,
             shape = RoundedCornerShape(14.dp),
@@ -602,24 +696,24 @@ private fun WelcomeHintCard(
     onTryPrompt: (String) -> Unit
 ) {
     val suggestions = listOf(
-        "\"Hey Tofik, YouTube kholo\"",
-        "\"YouTube par gana chalao\"",
-        "\"Torch on karo\"",
+        "\"YouTube Music par Arijit Singh chalao\"",
+        "\"Neeche scroll karo\"",
+        "\"Volume 70 percent karo\"",
         "\"Bharat ki rajdhani kya hai?\""
     )
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = ForestCard.copy(alpha = 0.9f),
+        color = ForestCard.copy(alpha = 0.92f),
         border = BorderStroke(1.dp, ForestOutline)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = "Try saying in Hindi or English",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 suggestions.forEach { sample ->
                     val raw = sample.removeSurrounding("\"")
@@ -629,7 +723,7 @@ private fun WelcomeHintCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(EmeraldContainer.copy(alpha = 0.35f))
                             .clickable { onTryPrompt(raw) }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {

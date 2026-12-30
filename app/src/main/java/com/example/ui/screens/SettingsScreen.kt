@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AiEngineMode
 import com.example.data.local.LanguageMode
 import com.example.ui.TofikUiState
 import com.example.ui.theme.AmberListening
@@ -74,6 +77,7 @@ import java.util.Locale
 fun SettingsScreen(
     uiState: TofikUiState,
     onLanguageChange: (LanguageMode) -> Unit,
+    onAiEngineChange: (AiEngineMode) -> Unit,
     onContinuousChange: (Boolean) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onWakeWordChange: (Boolean) -> Unit,
@@ -82,6 +86,7 @@ fun SettingsScreen(
     onSpeechPitchChange: (Float) -> Unit,
     onTestVoice: () -> Unit,
     onRequestPermission: (String) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onClearHistory: () -> Unit,
@@ -116,14 +121,162 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Voice engine, wake word, safety rules & Android 15 permissions",
+                        text = "Grok AI, Accessibility control, wake word & Android 15 permissions",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // 1. Wake Word & Background Service
+            // 1. Grok AI & Built-in Engine Routing
+            item {
+                SettingsSectionCard(
+                    title = "AI Engine (Grok AI & Fallback)",
+                    icon = Icons.Rounded.AutoAwesome
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ObsidianBg.copy(alpha = 0.72f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isGrokKeyConfigured) EmeraldGlow.copy(alpha = 0.5f) else AmberListening.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isGrokKeyConfigured) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = if (uiState.isGrokKeyConfigured) MintNeon else AmberListening,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (uiState.isGrokKeyConfigured) {
+                                    "xAI Grok API key detected (grok-4.7 active)."
+                                } else {
+                                    "XAI_API_KEY not configured yet. Add it in AI Studio Secrets panel to enable Grok AI. Built-in AI is currently active in Auto mode."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (uiState.isGrokKeyConfigured) MintNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiEngineMode.entries.forEach { mode ->
+                            val selected = settings.aiEngineMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onAiEngineChange(mode) },
+                                label = { Text(mode.shortTag) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmeraldContainer,
+                                    selectedLabelColor = MintNeon,
+                                    containerColor = ObsidianBg,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = ForestOutline,
+                                    selectedBorderColor = EmeraldGlow
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("ai_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Native Android Accessibility Screen Control
+            item {
+                SettingsSectionCard(
+                    title = "Accessibility Screen Control",
+                    icon = Icons.Rounded.AccessibilityNew
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (uiState.isAccessibilityEnabled) {
+                                    "Service Active"
+                                } else {
+                                    "Service Disabled"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (uiState.isAccessibilityEnabled) MintNeon else AmberListening
+                            )
+                            Text(
+                                text = "Enables voice tap, scroll, type, Back, Home & Recents.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (uiState.isAccessibilityEnabled) EmeraldContainer else AmberListening.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (uiState.isAccessibilityEnabled) "ON" else "OFF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.isAccessibilityEnabled) MintNeon else AmberListening,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Privacy guarantee: Screen text is inspected only on-device to execute your command and is never stored or uploaded.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = onOpenAccessibilitySettings,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EmeraldGlow,
+                            contentColor = ObsidianVoid
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_accessibility_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccessibilityNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (uiState.isAccessibilityEnabled) "Manage Accessibility Service" else "Enable Accessibility Service",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+
+            // 3. Wake Word & Background Service
             item {
                 SettingsSectionCard(
                     title = "Wake Word (\"Hey Tofik\")",
@@ -160,7 +313,7 @@ fun SettingsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Android 15 & OPPO A3x 5G (ColorOS) note: Background microphone access runs only with a visible notification and may pause if battery optimization kills the app. Set battery usage to Unrestricted for best reliability.",
+                                text = "Android 15 & OPPO/ColorOS note: Background microphone listening shows a persistent notification and may pause if battery optimization restricts the app. Choose Unrestricted battery usage for best reliability.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -190,7 +343,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Conversation & Language
+            // 4. Conversation & Language
             item {
                 SettingsSectionCard(
                     title = "Conversation & Language",
@@ -254,7 +407,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Hindi Female Voice Studio
+            // 5. Hindi Female Voice Studio
             item {
                 SettingsSectionCard(
                     title = "Hindi Female Voice Studio",
@@ -367,7 +520,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Permissions Health Card
+            // 6. Permissions Health Card
             item {
                 SettingsSectionCard(
                     title = "Android Permissions",
@@ -437,14 +590,14 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Privacy & Safety
+            // 7. Safety & Privacy
             item {
                 SettingsSectionCard(
                     title = "Safety & Privacy",
                     icon = Icons.Rounded.Lock
                 ) {
                     Text(
-                        text = "• Safe Calling: TOFIK AI always asks \"Kya main call kar doon?\" before placing any call.\n• On-Device History: Conversations are saved locally in Room on this phone.\n• Transparent Permissions: Contacts and microphone are accessed only with your consent.",
+                        text = "• Safe Calling & Screen Guard: Always confirms phone calls and sensitive taps (Send, Pay, Delete) before executing.\n• On-Device Storage: Conversation history stays private in Room on your phone.\n• Transparent Secrets: Grok API key is injected securely at build time via AI Studio Secrets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

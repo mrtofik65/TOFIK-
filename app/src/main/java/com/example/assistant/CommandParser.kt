@@ -1,25 +1,58 @@
 package com.example.assistant
 
+import com.example.service.ScrollDirection
+import com.example.service.SystemNavAction
+
 sealed interface VoiceCommand {
     data object WakeOnly : VoiceCommand
     data object OpenYouTube : VoiceCommand
     data class SearchYouTube(val query: String) : VoiceCommand
+    data object OpenYouTubeMusic : VoiceCommand
+    data class PlayYouTubeMusic(val query: String) : VoiceCommand
+    data class MediaControl(val action: MediaAction) : VoiceCommand
     data object OpenWhatsApp : VoiceCommand
+    data class OpenApp(val appName: String) : VoiceCommand
     data class CallContact(val target: String) : VoiceCommand
     data object ConfirmYes : VoiceCommand
     data object ConfirmNo : VoiceCommand
     data object TorchOn : VoiceCommand
     data object TorchOff : VoiceCommand
+    data class AdjustVolume(val action: VolumeAction) : VoiceCommand
+    data class SetVolumePercent(val percent: Int) : VoiceCommand
+    data class ScrollScreen(val direction: ScrollDirection) : VoiceCommand
+    data class SystemNavigate(val action: SystemNavAction) : VoiceCommand
+    data class TapScreenText(val label: String) : VoiceCommand
+    data class TypeScreenText(val text: String) : VoiceCommand
     data class OpenSettings(val section: SettingsSection = SettingsSection.GENERAL) : VoiceCommand
     data object TellTime : VoiceCommand
     data object TellDate : VoiceCommand
     data class AiQuery(val text: String) : VoiceCommand
 }
 
+enum class MediaAction {
+    PLAY,
+    PAUSE,
+    PLAY_PAUSE,
+    NEXT,
+    PREVIOUS
+}
+
+enum class VolumeAction {
+    UP,
+    DOWN,
+    MUTE,
+    UNMUTE,
+    MAX
+}
+
 enum class SettingsSection {
     GENERAL,
     WIFI,
     BLUETOOTH,
+    DISPLAY,
+    SOUND,
+    BATTERY,
+    ACCESSIBILITY,
     APP_INFO
 }
 
@@ -35,6 +68,19 @@ object CommandParser {
         option = RegexOption.IGNORE_CASE
     )
 
+    private val SENSITIVE_TAP_KEYWORDS = listOf(
+        "send", "pay", "payment", "buy", "purchase", "order", "delete", "remove",
+        "uninstall", "transfer", "confirm payment", "checkout", "place order", "unsubscribe",
+        "भेजें", "सेंड", "भुगतान", "पे", "खरीदें", "हटाएं", "डिलीट", "ट्रांसफर", "ऑर्डर"
+    )
+
+    fun isSensitiveTapLabel(label: String): Boolean {
+        val lower = label.lowercase().trim()
+        return SENSITIVE_TAP_KEYWORDS.any { keyword ->
+            lower == keyword || lower.contains(keyword)
+        }
+    }
+
     fun containsWakeWord(raw: String): Boolean {
         val cleaned = raw.trim()
         return WAKE_ANYWHERE_REGEX.containsMatchIn(cleaned) ||
@@ -48,7 +94,7 @@ object CommandParser {
         return raw.trim().replaceFirst(WAKE_PREFIX_REGEX, "").trim()
     }
 
-    fun parse(rawInput: String, awaitingCallConfirmation: Boolean = false): VoiceCommand {
+    fun parse(rawInput: String, awaitingConfirmation: Boolean = false): VoiceCommand {
         val normalized = rawInput.trim()
         if (normalized.isEmpty()) return VoiceCommand.WakeOnly
 
@@ -67,8 +113,8 @@ object CommandParser {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // 1. Handle active confirmation for safe calling first
-        if (awaitingCallConfirmation) {
+        // 1. Active safety confirmation (call or sensitive screen tap)
+        if (awaitingConfirmation) {
             if (isConfirmYes(lower)) return VoiceCommand.ConfirmYes
             if (isConfirmNo(lower)) return VoiceCommand.ConfirmNo
         }
@@ -77,31 +123,41 @@ object CommandParser {
         if (isTorchOffCommand(lower)) return VoiceCommand.TorchOff
         if (isTorchOnCommand(lower)) return VoiceCommand.TorchOn
 
-        // 3. Time & Date
+        // 3. Volume controls
+        parseVolumeCommand(lower)?.let { return it }
+
+        // 4. Screen Control via Accessibility Service (navigation, scroll, type, tap)
+        parseSystemNavigation(lower)?.let { return it }
+        parseScrollCommand(lower)?.let { return it }
+        parseTypeCommand(text)?.let { return it }
+        parseTapCommand(text)?.let { return it }
+
+        // 5. Time & Date
         if (isTimeCommand(lower)) return VoiceCommand.TellTime
         if (isDateCommand(lower)) return VoiceCommand.TellDate
 
-        // 4. Mobile Settings
-        if (isSettingsCommand(lower)) {
-            return when {
-                lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("वाईफाई") ->
-                    VoiceCommand.OpenSettings(SettingsSection.WIFI)
-                lower.contains("bluetooth") || lower.contains("ब्लूटूथ") ->
-                    VoiceCommand.OpenSettings(SettingsSection.BLUETOOTH)
-                else -> VoiceCommand.OpenSettings(SettingsSection.GENERAL)
-            }
-        }
+        // 6. Media transport controls (play, pause, next, previous)
+        parseMediaControl(lower)?.let { return it }
 
-        // 5. WhatsApp
+        // 7. System Settings
+        parseSettingsCommand(lower)?.let { return it }
+
+        // 8. YouTube Music (must precede generic YouTube check!)
+        parseYouTubeMusicCommand(text, lower)?.let { return it }
+
+        // 9. WhatsApp
         if (isWhatsAppCommand(lower)) return VoiceCommand.OpenWhatsApp
 
-        // 6. YouTube Open or Search / Play Song
+        // 10. YouTube Open or Search / Play Video/Song
         parseYouTubeCommand(text, lower)?.let { return it }
 
-        // 7. Phone Calling (Always routed through safe confirmation in ViewModel)
+        // 11. Phone Calling (always routed through confirmation)
         parseCallCommand(text, lower)?.let { return it }
 
-        // 8. Everything else -> Firebase AI Logic conversation!
+        // 12. Open ANY installed app by voice name ("Instagram kholo", "open Camera", etc.)
+        parseGenericOpenApp(text)?.let { return it }
+
+        // 13. Fallback -> Dual AI Router (Grok AI primary / built-in fallback)
         return VoiceCommand.AiQuery(text)
     }
 
@@ -109,8 +165,8 @@ object CommandParser {
         val yesPhrases = listOf(
             "haan", "han", "ha", "haa", "yes", "yeah", "yep", "ok", "okay", "sure",
             "call karo", "call kar do", "laga do", "lagao", "kar do", "haan kar do",
-            "haan call karo", "haan laga do", "bilkul", "confirm", "do it", "go ahead",
-            "हाँ", "हां", "हा", "जी", "जी हाँ", "कॉल करो", "लगा दो", "कर दो", "हाँ कर दो", "हाँ कॉल करो"
+            "haan call karo", "haan laga do", "tap karo", "bilkul", "confirm", "do it", "go ahead",
+            "हाँ", "हां", "हा", "जी", "जी हाँ", "कॉल करो", "लगा दो", "कर दो", "हाँ कर दो", "हाँ कॉल करो", "टैप करो"
         )
         return yesPhrases.any { phrase -> lower == phrase || lower.startsWith("$phrase ") || lower.contains("haan") || lower.contains("हाँ") }
     }
@@ -148,6 +204,127 @@ object CommandParser {
         return hasTorchWord && hasOnWord
     }
 
+    private fun parseVolumeCommand(lower: String): VoiceCommand? {
+        val hasVolumeWord = lower.containsAny(
+            "volume", "awaaz", "awaz", "sound", "वॉल्यूम", "आवाज़", "आवाज", "साउंड"
+        )
+        if (lower == "mute" || lower == "mute karo" || lower == "म्यूट करो" || lower == "म्यूट" ||
+            (hasVolumeWord && lower.containsAny("mute", "band", "zero", "silent", "म्यूट", "बंद"))
+        ) {
+            return VoiceCommand.AdjustVolume(VolumeAction.MUTE)
+        }
+        if (lower == "unmute" || lower == "unmute karo" || lower == "अनम्यूट करो" ||
+            (hasVolumeWord && lower.containsAny("unmute", "chalu", "wapas", "अनम्यूट"))
+        ) {
+            return VoiceCommand.AdjustVolume(VolumeAction.UNMUTE)
+        }
+
+        if (!hasVolumeWord) return null
+
+        val percentMatch = Regex("(\\d{1,3})\\s*(?:%|percent|प्रतिशत)?").find(lower)
+        if (percentMatch != null) {
+            val value = percentMatch.groupValues[1].toIntOrNull()
+            if (value != null && value in 0..100) {
+                return VoiceCommand.SetVolumePercent(value)
+            }
+        }
+        if (lower.containsAny("full", "max", "maximum", "100", "पूरा", "फुल", "मैक्स")) {
+            return VoiceCommand.AdjustVolume(VolumeAction.MAX)
+        }
+        if (lower.containsAny("up", "badhao", "badha", "zyada", "jyada", "increase", "tez", "ऊपर", "बढ़ाओ", "बढाओ", "तेज़", "ज्यादा")) {
+            return VoiceCommand.AdjustVolume(VolumeAction.UP)
+        }
+        if (lower.containsAny("down", "kam", "ghatao", "decrease", "low", "dheeme", "कम", "घटाओ", "नीचे", "धीमे")) {
+            return VoiceCommand.AdjustVolume(VolumeAction.DOWN)
+        }
+        return null
+    }
+
+    private fun parseSystemNavigation(lower: String): VoiceCommand? {
+        return when {
+            lower.matches(Regex("^(?:go\\s+)?(?:back|peeche|piche)(?:\\s+(?:jao|chalo|karo|button))?$")) ||
+                lower == "पीछे जाओ" || lower == "बैक" || lower == "बैक जाओ" ->
+                VoiceCommand.SystemNavigate(SystemNavAction.BACK)
+
+            lower.matches(Regex("^(?:go\\s+)?(?:home)(?:\\s+(?:jao|screen|chalo|button))?$")) ||
+                lower == "होम जाओ" || lower == "होम स्क्रीन" || lower == "होम" ->
+                VoiceCommand.SystemNavigate(SystemNavAction.HOME)
+
+            lower.containsAny("recent apps", "recents", "recent screen", "रीसेंट ऐप्स", "रीसेंट") ->
+                VoiceCommand.SystemNavigate(SystemNavAction.RECENTS)
+
+            lower.containsAny("open notifications", "show notifications", "notification kholo", "notifications kholo", "नोटिफिकेशन खोलो") ->
+                VoiceCommand.SystemNavigate(SystemNavAction.NOTIFICATIONS)
+
+            lower.containsAny("quick settings", "control center", "क्विक सेटिंग्स") ->
+                VoiceCommand.SystemNavigate(SystemNavAction.QUICK_SETTINGS)
+
+            else -> null
+        }
+    }
+
+    private fun parseScrollCommand(lower: String): VoiceCommand? {
+        val hasScroll = lower.containsAny("scroll", "swipe", "स्क्रॉल", "स्वाइप")
+        if (!hasScroll) return null
+        return when {
+            lower.containsAny("up", "upar", "ऊपर") -> VoiceCommand.ScrollScreen(ScrollDirection.UP)
+            lower.containsAny("left", "baaye", "baye", "बाईं", "बाएं") -> VoiceCommand.ScrollScreen(ScrollDirection.LEFT)
+            lower.containsAny("right", "daaye", "daye", "दाईं", "दाएं") -> VoiceCommand.ScrollScreen(ScrollDirection.RIGHT)
+            else -> VoiceCommand.ScrollScreen(ScrollDirection.DOWN)
+        }
+    }
+
+    private fun parseTypeCommand(original: String): VoiceCommand? {
+        val patterns = listOf(
+            Regex("^(?:type|likho|लिखो|टाइप)\\s+(?:karo|करो)?\\s*[:\\-]?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:type|likh|टाइप|लिख)\\s+(?:karo|kar\\s?do|करो|कर\\s?दो)$", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val match = regex.find(original)
+            if (match != null) {
+                val content = match.groupValues[1].trim().removeSurrounding("\"").removeSurrounding("'")
+                if (content.isNotEmpty()) return VoiceCommand.TypeScreenText(content)
+            }
+        }
+        return null
+    }
+
+    private fun parseTapCommand(original: String): VoiceCommand? {
+        val patterns = listOf(
+            Regex("^(?:tap|click|press|दबाओ|टैप|क्लिक)\\s+(?:on|par|pe|पर|पे|करो)?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:par|pe|button\\s+par|पर|पे)\\s+(?:tap|click|press|टैप|क्लिक|दबाओ)(?:\\s+(?:karo|kar\\s?do|करो|कर\\s?दो))?$", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val match = regex.find(original)
+            if (match != null) {
+                val label = match.groupValues[1]
+                    .replace(Regex("(?i)\\b(?:par|pe|on|karo|button|kar\\s?do)\\b$"), "")
+                    .replace(Regex("(?:पर|पे|करो|बटन)$"), "")
+                    .trim()
+                if (label.isNotEmpty()) return VoiceCommand.TapScreenText(label)
+            }
+        }
+        return null
+    }
+
+    private fun parseMediaControl(lower: String): VoiceCommand? {
+        return when {
+            lower.containsAny("next song", "next track", "agla gaana", "agla gana", "skip song", "अगला गाना", "नेक्स्ट सॉन्ग") ->
+                VoiceCommand.MediaControl(MediaAction.NEXT)
+            lower.containsAny("previous song", "previous track", "pichla gaana", "pichla gana", "पिछला गाना") ->
+                VoiceCommand.MediaControl(MediaAction.PREVIOUS)
+            lower.containsAny("pause music", "music pause", "gaana roko", "gana roko", "music roko", "music band", "गाना रोको", "म्यूजिक रोको", "म्यूजिक पॉज") ->
+                VoiceCommand.MediaControl(MediaAction.PAUSE)
+            lower.containsAny("resume music", "music play", "play music", "music chalao", "gaana resume", "म्यूजिक चलाओ") ->
+                VoiceCommand.MediaControl(MediaAction.PLAY)
+            lower == "pause" || lower == "stop music" || lower == "रोको" ->
+                VoiceCommand.MediaControl(MediaAction.PAUSE)
+            lower == "resume" || lower == "play" ->
+                VoiceCommand.MediaControl(MediaAction.PLAY)
+            else -> null
+        }
+    }
+
     private fun isTimeCommand(lower: String): Boolean {
         val directPhrases = listOf(
             "time batao", "time kya hai", "kya time hai", "kitne baje", "what time",
@@ -155,7 +332,7 @@ object CommandParser {
             "टाइम बताओ", "समय बताओ", "कितने बजे", "क्या समय", "क्या टाइम"
         )
         if (directPhrases.any { lower.contains(it) }) return true
-        return (lower == "time" || lower == "samay" || lower == "समय" || lower == "टाइम")
+        return lower == "time" || lower == "samay" || lower == "समय" || lower == "टाइम"
     }
 
     private fun isDateCommand(lower: String): Boolean {
@@ -166,18 +343,27 @@ object CommandParser {
             "आज की तारीख", "तारीख बताओ", "डेट बताओ", "आज कौन सा दिन", "आज क्या तारीख", "आज की डेट"
         )
         if (directPhrases.any { lower.contains(it) }) return true
-        return (lower == "date" || lower == "tarikh" || lower == "तारीख" || lower == "डेट")
+        return lower == "date" || lower == "tarikh" || lower == "तारीख" || lower == "डेट"
     }
 
-    private fun isSettingsCommand(lower: String): Boolean {
-        val hasSettings = lower.containsAny(
-            "settings", "setting", "सेटिंग्स", "सेटिंग"
-        )
+    private fun parseSettingsCommand(lower: String): VoiceCommand? {
+        val hasSettings = lower.containsAny("settings", "setting", "सेटिंग्स", "सेटिंग")
         val isOpenIntent = lower.containsAny(
-            "open", "kholo", "khol", "chalu", "dikhao", "go to", "show",
-            "खोलो", "खोल", "दिखाओ"
+            "open", "kholo", "khol", "chalu", "dikhao", "go to", "show", "खोलो", "खोल", "दिखाओ"
         )
-        return hasSettings && (isOpenIntent || lower == "settings" || lower == "mobile settings" || lower == "phone settings" || lower == "सेटिंग्स")
+        if (!hasSettings || (!isOpenIntent && !lower.endsWith("settings") && !lower.endsWith("सेटिंग्स"))) {
+            return null
+        }
+        val section = when {
+            lower.containsAny("wifi", "wi-fi", "वाईफाई", "वाई-फाई") -> SettingsSection.WIFI
+            lower.containsAny("bluetooth", "ब्लूटूथ") -> SettingsSection.BLUETOOTH
+            lower.containsAny("display", "brightness", "screen", "डिस्प्ले") -> SettingsSection.DISPLAY
+            lower.containsAny("sound", "volume", "ringtone", "साउंड") -> SettingsSection.SOUND
+            lower.containsAny("battery", "बैटरी") -> SettingsSection.BATTERY
+            lower.containsAny("accessibility", "एक्सेसिबिलिटी") -> SettingsSection.ACCESSIBILITY
+            else -> SettingsSection.GENERAL
+        }
+        return VoiceCommand.OpenSettings(section)
     }
 
     private fun isWhatsAppCommand(lower: String): Boolean {
@@ -189,6 +375,27 @@ object CommandParser {
             lower == "whatsapp" || lower == "whats app" || lower == "व्हाट्सऐप" || lower == "व्हाट्सएप"
     }
 
+    private fun parseYouTubeMusicCommand(original: String, lower: String): VoiceCommand? {
+        val hasYtMusic = lower.containsAny(
+            "youtube music", "yt music", "यूट्यूब म्यूजिक", "music app"
+        )
+        if (!hasYtMusic) return null
+
+        val query = original
+            .replace(Regex("(?i)\\b(?:youtube\\s+music|yt\\s+music|music\\s+app)\\b"), " ")
+            .replace(Regex("(?:यूट्यूब\\s*म्यूजिक)"), " ")
+            .replace(Regex("(?i)\\b(?:open|kholo|khol|launch|par|pe|on|in|me|mein|play|chalao|bajao|search|song|gana|gaana|please|karo)\\b"), " ")
+            .replace(Regex("(?:खोलो|खोल|पर|में|पे|चलाओ|बजाओ|गाना|करो)"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        return if (query.isBlank()) {
+            VoiceCommand.OpenYouTubeMusic
+        } else {
+            VoiceCommand.PlayYouTubeMusic(query)
+        }
+    }
+
     private fun parseYouTubeCommand(original: String, lower: String): VoiceCommand? {
         val hasYouTube = lower.containsAny("youtube", "you tube", "यूट्यूब")
         val isPlaySongOnly = lower.containsAny(
@@ -198,7 +405,6 @@ object CommandParser {
 
         if (!hasYouTube && !isPlaySongOnly) return null
 
-        // Check if it's purely "open YouTube"
         val strippedYt = lower
             .replace("youtube", "")
             .replace("you tube", "")
@@ -220,11 +426,10 @@ object CommandParser {
             return VoiceCommand.OpenYouTube
         }
 
-        // Check search/play phrases
         val cleanQuery = extractYouTubeQuery(original)
         return if (cleanQuery.isBlank() || cleanQuery.equals("gana", ignoreCase = true) || cleanQuery == "गाना" || cleanQuery.equals("song", ignoreCase = true) || cleanQuery.equals("music", ignoreCase = true)) {
             if (isPlaySongOnly || lower.containsAny("gana", "gaana", "song", "music", "गाना", "गीत")) {
-                VoiceCommand.SearchYouTube("latest hindi hit songs")
+                VoiceCommand.PlayYouTubeMusic("latest hindi hit songs")
             } else {
                 VoiceCommand.OpenYouTube
             }
@@ -258,14 +463,12 @@ object CommandParser {
         )
         if (!hasCallIntent) return null
 
-        // Avoid matching general AI questions like "What is a video call?"
         if (lower.startsWith("what ") || lower.startsWith("how ") || lower.startsWith("why ") ||
             lower.contains("kya hota hai") || lower.contains("क्या होता है")
         ) {
             return null
         }
 
-        // Pattern: "<Name> ko call lagao" / "<Name> को कॉल लगाओ"
         val hindiOrder = Regex(
             pattern = "^(.+?)\\s+(?:ko|को)\\s+(?:call|phone|dial|कॉल|फोन|फ़ोन)",
             option = RegexOption.IGNORE_CASE
@@ -275,7 +478,6 @@ object CommandParser {
             if (target.isNotEmpty()) return VoiceCommand.CallContact(target)
         }
 
-        // Pattern: "call <Name>" / "dial <Number>" / "phone <Name>"
         val englishOrder = Regex(
             pattern = "(?:call|dial|phone|ring|कॉल|फोन|फ़ोन)\\s+(?:lagao|karo|laga\\s?do|kar\\s?do|लगाओ|करो|to|को)?\\s*(.+)$",
             option = RegexOption.IGNORE_CASE
@@ -288,6 +490,29 @@ object CommandParser {
             if (target.isNotEmpty()) return VoiceCommand.CallContact(target)
         }
 
+        return null
+    }
+
+    private fun parseGenericOpenApp(original: String): VoiceCommand? {
+        val patterns = listOf(
+            Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:app\\s+)?(?:kholo|khol\\s?do|khol|chalu\\s+karo|open\\s+karo)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:ऐप\\s+)?(?:खोलो|खोल\\s?दो|खोल|चालू\\s+करो)$")
+        )
+        for (regex in patterns) {
+            val match = regex.find(original.trim())
+            if (match != null) {
+                val app = match.groupValues[1].trim()
+                val lowerApp = app.lowercase()
+                // Ignore sentence-like AI questions or unsupported broad phrasing
+                val wordCount = app.split(Regex("\\s+")).size
+                if (wordCount in 1..3 &&
+                    !lowerApp.containsAny("why", "how", "what", "kyu", "kya", "kaise", "file", "door", "window", "camera flash")
+                ) {
+                    return VoiceCommand.OpenApp(app)
+                }
+            }
+        }
         return null
     }
 

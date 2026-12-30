@@ -18,14 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,19 +58,65 @@ private data class CommandCategory(
 
 private data class CommandExample(
     val phrase: String,
-    val description: String,
-    val runnable: Boolean = true
+    val description: String
 )
 
 private val commandCategories = listOf(
     CommandCategory(
-        title = "YouTube & Entertainment",
-        subtitle = "Open app or search songs and videos",
+        title = "Voice Screen Control (Accessibility)",
+        subtitle = "Tap, scroll, type & navigate any screen",
+        icon = Icons.Rounded.AccessibilityNew,
+        items = listOf(
+            CommandExample("Neeche scroll karo", "Smoothly scrolls screen downward"),
+            CommandExample("Upar scroll karo", "Scrolls screen upward"),
+            CommandExample("Search par tap karo", "Finds & taps \"Search\" button on screen"),
+            CommandExample("Type karo Hello Tofik", "Types text into focused input box"),
+            CommandExample("Back jao", "System Back navigation"),
+            CommandExample("Home jao", "Returns to phone Home screen")
+        )
+    ),
+    CommandCategory(
+        title = "Open Any Installed App",
+        subtitle = "Matches installed launcher apps by Hindi/English name",
+        icon = Icons.Rounded.Apps,
+        items = listOf(
+            CommandExample("WhatsApp kholo", "Opens WhatsApp or WhatsApp Business"),
+            CommandExample("Instagram kholo", "Opens Instagram if installed"),
+            CommandExample("Camera kholo", "Launches your camera app"),
+            CommandExample("Calculator kholo", "Opens calculator app")
+        )
+    ),
+    CommandCategory(
+        title = "YouTube Music & Media",
+        subtitle = "Background music search & transport controls",
+        icon = Icons.Rounded.MusicNote,
+        items = listOf(
+            CommandExample("YouTube Music kholo", "Opens YouTube Music app"),
+            CommandExample("YouTube Music par Arijit Singh chalao", "Searches & plays music on YouTube Music"),
+            CommandExample("Next song", "Skips to next playing track"),
+            CommandExample("Gaana roko", "Pauses current background music")
+        )
+    ),
+    CommandCategory(
+        title = "YouTube Video Search",
+        subtitle = "Open app or search videos",
         icon = Icons.Rounded.PlayCircle,
         items = listOf(
-            CommandExample("Hey Tofik, YouTube kholo", "Opens the YouTube app or web"),
-            CommandExample("YouTube par gana chalao", "Searches latest Hindi hit songs"),
-            CommandExample("YouTube par Arijit Singh songs", "Searches a specific artist on YouTube")
+            CommandExample("Hey Tofik, YouTube kholo", "Opens YouTube app or web"),
+            CommandExample("YouTube par cricket highlights", "Searches videos on YouTube")
+        )
+    ),
+    CommandCategory(
+        title = "Volume, Torch & Settings",
+        subtitle = "Real hardware controls & system settings",
+        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+        items = listOf(
+            CommandExample("Volume badhao", "Increases media volume"),
+            CommandExample("Volume 70 percent karo", "Sets media volume to 70%"),
+            CommandExample("Mute karo", "Mutes media audio"),
+            CommandExample("Torch on karo", "Turns flashlight ON"),
+            CommandExample("Torch off karo", "Turns flashlight OFF"),
+            CommandExample("Display settings kholo", "Opens display settings")
         )
     ),
     CommandCategory(
@@ -76,33 +124,13 @@ private val commandCategories = listOf(
         subtitle = "Always asks \"Kya main call kar doon?\" first",
         icon = Icons.Rounded.Call,
         items = listOf(
-            CommandExample("Papa ko call lagao", "Looks up Papa in Contacts, asks confirmation"),
-            CommandExample("Mummy ko phone karo", "Supports Hindi & English family aliases"),
-            CommandExample("Call 9876543210", "Prompts confirmation before calling number")
-        )
-    ),
-    CommandCategory(
-        title = "WhatsApp & Apps",
-        subtitle = "Quick voice app launches",
-        icon = Icons.Rounded.Chat,
-        items = listOf(
-            CommandExample("WhatsApp kholo", "Opens WhatsApp or WhatsApp Business"),
-            CommandExample("Mobile settings kholo", "Opens Android system settings"),
-            CommandExample("WiFi settings kholo", "Jumps directly to Wi-Fi settings")
-        )
-    ),
-    CommandCategory(
-        title = "Torch & Flashlight",
-        subtitle = "Real CameraManager hardware flashlight",
-        icon = Icons.Rounded.FlashlightOn,
-        items = listOf(
-            CommandExample("Torch on karo", "Turns phone flashlight ON"),
-            CommandExample("Torch off karo", "Turns phone flashlight OFF")
+            CommandExample("Papa ko call lagao", "Looks up Papa in Contacts & asks confirmation"),
+            CommandExample("Call 9876543210", "Asks confirmation before calling")
         )
     ),
     CommandCategory(
         title = "Time & Date",
-        subtitle = "Instant offline Hindi/English clock readout",
+        subtitle = "Instant offline Hindi/English readout",
         icon = Icons.Rounded.Schedule,
         items = listOf(
             CommandExample("Time batao", "Speaks current time"),
@@ -110,13 +138,12 @@ private val commandCategories = listOf(
         )
     ),
     CommandCategory(
-        title = "AI Conversation",
-        subtitle = "Natural Hindi & English Q&A",
+        title = "Grok AI & General Q&A",
+        subtitle = "Natural Hindi & English internet answers",
         icon = Icons.Rounded.AutoAwesome,
         items = listOf(
             CommandExample("Aaj kuch motivational batao", "Spoken Hindi motivation"),
-            CommandExample("Bharat ka sabse bada rajya kaun sa hai?", "General knowledge in Hindi"),
-            CommandExample("Explain 5G in simple Hindi", "Bilingual smart explanations")
+            CommandExample("5G kya hota hai simple Hindi mein", "Smart bilingual explanation")
         )
     )
 )
@@ -153,7 +180,7 @@ fun CommandsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Speak naturally in Hindi, Hinglish, or English — or tap any command to run it now.",
+                        text = "Speak naturally in Hindi, Hinglish, or English — or tap any command to run it right now.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

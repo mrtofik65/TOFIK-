@@ -1,18 +1,24 @@
 package com.example.assistant
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private const val TAG = "DeviceActionExecutor"
 
@@ -32,6 +39,84 @@ sealed interface ActionResult {
     data class Success(val speech: String, val tag: String) : ActionResult
     data class Failure(val speech: String, val tag: String = "ERROR") : ActionResult
     data class NeedsPermission(val permission: String, val speech: String) : ActionResult
+}
+
+class VolumeController(context: Context) {
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+
+    private val _volumePercent = MutableStateFlow(readVolumePercent())
+    val volumePercent: StateFlow<Int> = _volumePercent.asStateFlow()
+
+    private val _isMuted = MutableStateFlow(readIsMuted())
+    val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+
+    fun refresh() {
+        _volumePercent.value = readVolumePercent()
+        _isMuted.value = readIsMuted()
+    }
+
+    private fun readVolumePercent(): Int {
+        val am = audioManager ?: return 0
+        val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return ((current.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun readIsMuted(): Boolean {
+        val am = audioManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            am.isStreamMute(AudioManager.STREAM_MUSIC) || am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+        } else {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+        }
+    }
+
+    fun setVolumePercent(percent: Int): ActionResult {
+        val am = audioManager ?: return ActionResult.Failure("Volume control उपलब्ध नहीं है।", "VOLUME")
+        val clamped = percent.coerceIn(0, 100)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetIndex = ((clamped / 100f) * max).roundToInt().coerceIn(0, max)
+        return try {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, AudioManager.FLAG_SHOW_UI)
+            refresh()
+            ActionResult.Success("मीडिया वॉल्यूम $clamped प्रतिशत कर दिया है।", "VOLUME")
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Volume SecurityException", e)
+            ActionResult.Failure("वॉल्यूम बदलने के लिए Do Not Disturb अनुमति आवश्यक है।", "VOLUME")
+        }
+    }
+
+    fun adjust(action: VolumeAction): ActionResult {
+        val am = audioManager ?: return ActionResult.Failure("Volume control उपलब्ध नहीं है।", "VOLUME")
+        return try {
+            when (action) {
+                VolumeAction.UP -> {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                    refresh()
+                    ActionResult.Success("वॉल्यूम बढ़ा दिया है। अभी ${_volumePercent.value} प्रतिशत है।", "VOLUME")
+                }
+                VolumeAction.DOWN -> {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                    refresh()
+                    ActionResult.Success("वॉल्यूम कम कर दिया है। अभी ${_volumePercent.value} प्रतिशत है।", "VOLUME")
+                }
+                VolumeAction.MAX -> setVolumePercent(100)
+                VolumeAction.MUTE -> {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                    refresh()
+                    ActionResult.Success("मीडिया आवाज़ म्यूट कर दी गई है।", "VOLUME")
+                }
+                VolumeAction.UNMUTE -> {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                    refresh()
+                    ActionResult.Success("मीडिया आवाज़ अनम्यूट कर दी गई है।", "VOLUME")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Volume adjust error", e)
+            ActionResult.Failure("वॉल्यूम बदलने में समस्या आई।", "VOLUME")
+        }
+    }
 }
 
 class TorchController(private val context: Context) {
@@ -113,6 +198,88 @@ class TorchController(private val context: Context) {
 
 class DeviceActionExecutor(private val context: Context) {
 
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+
+    fun dispatchMediaAction(action: MediaAction): ActionResult {
+        val am = audioManager ?: return ActionResult.Failure("Media control उपलब्ध नहीं है।", "MUSIC")
+        val keyCode = when (action) {
+            MediaAction.PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
+            MediaAction.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            MediaAction.PLAY_PAUSE -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            MediaAction.NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+            MediaAction.PREVIOUS -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        }
+        return try {
+            val now = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+            val speech = when (action) {
+                MediaAction.PLAY -> "म्यूजिक चला रही हूँ।"
+                MediaAction.PAUSE -> "म्यूजिक रोक दिया है।"
+                MediaAction.PLAY_PAUSE -> "प्ले या पॉज कमांड भेज दी है।"
+                MediaAction.NEXT -> "अगला गाना चला रही हूँ।"
+                MediaAction.PREVIOUS -> "पिछला गाना चला रही हूँ।"
+            }
+            ActionResult.Success(speech, "MUSIC")
+        } catch (e: Exception) {
+            Log.e(TAG, "Media key dispatch error", e)
+            ActionResult.Failure("मीडिया कंट्रोल भेजने में समस्या आई।", "MUSIC")
+        }
+    }
+
+    fun openYouTubeMusic(): ActionResult {
+        val pkg = "com.google.android.apps.youtube.music"
+        return try {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+                ActionResult.Success("यूट्यूब म्यूजिक खोल रही हूँ।", "MUSIC")
+            } else {
+                val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(web)
+                ActionResult.Success("यूट्यूब म्यूजिक ऐप नहीं मिला, ब्राउज़र में खोल रही हूँ।", "MUSIC")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to open YouTube Music", e)
+            ActionResult.Failure("यूट्यूब म्यूजिक खोलने में समस्या आई।", "MUSIC")
+        }
+    }
+
+    fun playOnYouTubeMusic(query: String): ActionResult {
+        val ytMusicPkg = "com.google.android.apps.youtube.music"
+        val encoded = Uri.encode(query)
+
+        // 1. Try native MEDIA_PLAY_FROM_SEARCH targeted at YouTube Music
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, query)
+            setPackage(ytMusicPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (playIntent.resolveActivity(context.packageManager) != null) {
+            return runCatching {
+                context.startActivity(playIntent)
+                ActionResult.Success("यूट्यूब म्यूजिक पर $query चला रही हूँ।", "MUSIC")
+            }.getOrElse {
+                ActionResult.Failure("यूट्यूब म्यूजिक पर गाना शुरू नहीं हो सका।", "MUSIC")
+            }
+        }
+
+        // 2. Fallback to YouTube Music web search or regular YouTube search
+        val ytMusicWeb = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(ytMusicWeb)
+            ActionResult.Success("यूट्यूब म्यूजिक पर $query खोज रही हूँ।", "MUSIC")
+        }.getOrElse {
+            searchYouTube(query)
+        }
+    }
+
     fun openYouTube(): ActionResult {
         return try {
             val launchIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.youtube")
@@ -179,16 +346,103 @@ class DeviceActionExecutor(private val context: Context) {
                 return ActionResult.Success("$label खोल रही हूँ।", "WHATSAPP")
             }
         }
-        return ActionResult.Failure(
-            "इस फोन में व्हाट्सऐप इंस्टॉल नहीं मिला।",
-            "WHATSAPP"
-        )
+        return ActionResult.Failure("इस फोन में व्हाट्सऐप इंस्टॉल नहीं मिला।", "WHATSAPP")
+    }
+
+    fun openInstalledApp(spokenName: String): ActionResult {
+        val query = normalizeAppAlias(spokenName.trim())
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+
+        val resolveList = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(mainIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+
+        var bestPkg: String? = null
+        var bestLabel = ""
+        var bestScore = 0
+
+        for (info in resolveList) {
+            val label = info.loadLabel(pm)?.toString().orEmpty().trim()
+            val pkg = info.activityInfo?.packageName.orEmpty()
+            if (label.isEmpty() || pkg.isEmpty() || pkg == context.packageName) continue
+
+            val score = scoreAppMatch(label.lowercase(), pkg.lowercase(), query)
+            if (score > bestScore) {
+                bestScore = score
+                bestPkg = pkg
+                bestLabel = label
+            }
+        }
+
+        if (bestPkg != null && bestScore >= 60) {
+            return try {
+                val launch = pm.getLaunchIntentForPackage(bestPkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(launch)
+                    ActionResult.Success("$bestLabel खोल रही हूँ।", "APP")
+                } else {
+                    ActionResult.Failure("$bestLabel लॉन्च नहीं हो सका।", "APP")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed launching $bestPkg", e)
+                ActionResult.Failure("$bestLabel खोलने में समस्या आई।", "APP")
+            }
+        }
+
+        return ActionResult.Failure("माफ कीजिए, फोन में \"$spokenName\" ऐप नहीं मिला।", "APP")
+    }
+
+    private fun normalizeAppAlias(raw: String): String {
+        val lower = raw.lowercase()
+        return when {
+            lower == "insta" || lower == "ig" || lower == "इंस्टा" || lower == "इंस्टाग्राम" -> "instagram"
+            lower == "fb" || lower == "फेसबुक" -> "facebook"
+            lower == "yt" || lower == "यूट्यूब" -> "youtube"
+            lower == "yt music" -> "youtube music"
+            lower == "cam" || lower == "कैमरा" -> "camera"
+            lower == "calc" || lower == "कैलकुलेटर" -> "calculator"
+            lower == "gal" || lower == "गैलरी" -> "gallery"
+            lower == "क्रोम" -> "chrome"
+            lower == "मैप्स" || lower == "map" -> "maps"
+            lower == "फोटो" || lower == "फोटोज" -> "photos"
+            lower == "स्पॉटिफाई" -> "spotify"
+            lower == "प्ले स्टोर" -> "play store"
+            lower == "पेटीएम" -> "paytm"
+            lower == "फोनपे" -> "phonepe"
+            lower == "जीपे" || lower == "gpay" -> "google pay"
+            else -> lower
+        }
+    }
+
+    private fun scoreAppMatch(label: String, pkg: String, query: String): Int {
+        return when {
+            label == query -> 100
+            label.startsWith("$query ") || label.endsWith(" $query") -> 92
+            label.startsWith(query) -> 85
+            label.contains(query) -> 75
+            pkg.contains(".$query") || pkg.endsWith(query) -> 68
+            query.contains(label) && label.length >= 4 -> 62
+            else -> 0
+        }
     }
 
     fun openSettings(section: SettingsSection): ActionResult {
         val action = when (section) {
             SettingsSection.WIFI -> Settings.ACTION_WIFI_SETTINGS
             SettingsSection.BLUETOOTH -> Settings.ACTION_BLUETOOTH_SETTINGS
+            SettingsSection.DISPLAY -> Settings.ACTION_DISPLAY_SETTINGS
+            SettingsSection.SOUND -> Settings.ACTION_SOUND_SETTINGS
+            SettingsSection.BATTERY -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            SettingsSection.ACCESSIBILITY -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             SettingsSection.APP_INFO -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
             SettingsSection.GENERAL -> Settings.ACTION_SETTINGS
         }
@@ -204,6 +458,10 @@ class DeviceActionExecutor(private val context: Context) {
             val label = when (section) {
                 SettingsSection.WIFI -> "वाई-फाई सेटिंग्स"
                 SettingsSection.BLUETOOTH -> "ब्लूटूथ सेटिंग्स"
+                SettingsSection.DISPLAY -> "डिस्प्ले सेटिंग्स"
+                SettingsSection.SOUND -> "साउंड सेटिंग्स"
+                SettingsSection.BATTERY -> "बैटरी सेटिंग्स"
+                SettingsSection.ACCESSIBILITY -> "एक्सेसिबिलिटी सेटिंग्स"
                 SettingsSection.APP_INFO -> "ऐप सेटिंग्स"
                 SettingsSection.GENERAL -> "मोबाइल सेटिंग्स"
             }
@@ -227,7 +485,6 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     fun findContact(rawTarget: String): ResolvedContact? {
-        // Direct phone number detection first
         val digitsOnly = rawTarget.replace(Regex("[^0-9+]"), "")
         if (digitsOnly.length >= 6 && digitsOnly.count { it.isDigit() } >= 6) {
             return ResolvedContact(displayName = rawTarget.trim(), phoneNumber = digitsOnly)

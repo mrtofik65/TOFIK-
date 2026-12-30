@@ -56,7 +56,6 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceHomeScreen
 import com.example.ui.theme.DeepForestSurface
 import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.MintNeon
 import com.example.ui.theme.ObsidianBg
 
@@ -83,8 +82,7 @@ fun TofikApp(viewModel: TofikViewModel) {
     val singlePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        // Refresh full permission snapshot and forward result
-        viewModel.refreshPermissions()
+        viewModel.refreshPermissionsAndSystemState()
         val lastRequested = lastSinglePermission
         if (lastRequested != null) {
             viewModel.onPermissionResult(lastRequested, granted)
@@ -102,7 +100,7 @@ fun TofikApp(viewModel: TofikViewModel) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshPermissions()
+                viewModel.refreshPermissionsAndSystemState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -231,9 +229,16 @@ fun TofikApp(viewModel: TofikViewModel) {
                             },
                             onReplayReply = viewModel::replayLatestReply,
                             onStopAudio = viewModel::stopAllAudio,
-                            onConfirmCall = viewModel::confirmPendingCall,
-                            onCancelCall = viewModel::cancelPendingCall,
-                            onToggleTorch = viewModel::toggleTorch
+                            onConfirmAction = viewModel::confirmPendingAction,
+                            onCancelAction = viewModel::cancelPendingAction,
+                            onToggleTorch = viewModel::toggleTorch,
+                            onMediaPrev = viewModel::mediaPrev,
+                            onMediaPlayPause = viewModel::mediaPlayPause,
+                            onMediaNext = viewModel::mediaNext,
+                            onVolumeDown = viewModel::volumeDown,
+                            onToggleMute = viewModel::toggleMute,
+                            onVolumeUp = viewModel::volumeUp,
+                            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings
                         )
                     }
                     composable(TofikTab.COMMANDS.route) {
@@ -257,6 +262,7 @@ fun TofikApp(viewModel: TofikViewModel) {
                         SettingsScreen(
                             uiState = uiState,
                             onLanguageChange = viewModel::setLanguageMode,
+                            onAiEngineChange = viewModel::setAiEngineMode,
                             onContinuousChange = viewModel::setContinuousConversation,
                             onAutoSpeakChange = viewModel::setAutoSpeakReplies,
                             onWakeWordChange = viewModel::setWakeWordEnabled,
@@ -268,6 +274,7 @@ fun TofikApp(viewModel: TofikViewModel) {
                                 lastSinglePermission = perm
                                 singlePermissionLauncher.launch(perm)
                             },
+                            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                             onOpenBatterySettings = viewModel::openBatteryOptimizationSettings,
                             onOpenAppSettings = viewModel::openAppInfoSettings,
                             onClearHistory = viewModel::clearHistory

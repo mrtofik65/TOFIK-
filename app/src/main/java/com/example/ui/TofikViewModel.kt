@@ -11,13 +11,19 @@ import androidx.lifecycle.viewModelScope
 import com.example.assistant.ActionResult
 import com.example.assistant.CommandParser
 import com.example.assistant.DeviceActionExecutor
+import com.example.assistant.MediaAction
 import com.example.assistant.ResolvedContact
 import com.example.assistant.SettingsSection
 import com.example.assistant.TofikVoiceEngine
 import com.example.assistant.TorchController
 import com.example.assistant.VoiceCommand
 import com.example.assistant.VoiceOption
+import com.example.assistant.VolumeAction
+import com.example.assistant.VolumeController
+import com.example.data.ai.DualAiRouter
+import com.example.data.ai.GrokAiRepository
 import com.example.data.ai.TofikAiRepository
+import com.example.data.local.AiEngineMode
 import com.example.data.local.AssistantSettings
 import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.ConversationRepository
@@ -25,6 +31,8 @@ import com.example.data.local.LanguageMode
 import com.example.data.local.MessageSender
 import com.example.data.local.SettingsRepository
 import com.example.data.local.TofikDatabase
+import com.example.service.AccessibilityBridge
+import com.example.service.ScreenActionResult
 import com.example.service.TofikWakeWordService
 import com.example.service.WakeWordBridge
 import kotlinx.coroutines.CancellationException
@@ -52,6 +60,11 @@ enum class OrbMode {
     ERROR
 }
 
+sealed interface PendingSafetyAction {
+    data class Call(val contact: ResolvedContact) : PendingSafetyAction
+    data class ScreenTap(val label: String) : PendingSafetyAction
+}
+
 data class PermissionStatus(
     val microphone: Boolean = false,
     val contacts: Boolean = false,
@@ -76,17 +89,28 @@ data class TofikUiState(
     val latestAssistantTag: String = "READY",
     val isStreaming: Boolean = false,
     val errorMessage: String? = null,
-    val pendingCall: ResolvedContact? = null,
-    val pendingCallTargetName: String? = null,
+    val pendingSafetyAction: PendingSafetyAction? = null,
     val isTorchOn: Boolean = false,
     val hasFlash: Boolean = true,
+    val volumePercent: Int = 50,
+    val isMuted: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
+    val needsAccessibilityPrompt: Boolean = false,
+    val isGrokKeyConfigured: Boolean = false,
     val isWakeWordRunning: Boolean = false,
     val activeVoiceLabel: String = "Hindi Female (Auto)",
     val availableVoices: List<VoiceOption> = emptyList(),
     val isSpeechAvailable: Boolean = true,
     val permissions: PermissionStatus = PermissionStatus(),
     val settings: AssistantSettings = AssistantSettings()
-)
+) {
+    val activeAiBadge: String
+        get() = when (settings.aiEngineMode) {
+            AiEngineMode.GROK_ONLY -> "GROK AI"
+            AiEngineMode.BUILTIN_ONLY -> "BUILT-IN AI"
+            AiEngineMode.AUTO_GROK_FIRST -> if (isGrokKeyConfigured) "GROK AI" else "BUILT-IN AI"
+        }
+}
 
 class TofikViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -94,15 +118,24 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
     private val database = TofikDatabase.getInstance(appContext)
     private val conversationRepository = ConversationRepository(database.conversationDao())
     private val settingsRepository = SettingsRepository(appContext)
-    private val aiRepository = TofikAiRepository()
+    private val aiRouter = DualAiRouter(
+        grokRepository = GrokAiRepository(),
+        builtInRepository = TofikAiRepository()
+    )
     private val deviceExecutor = DeviceActionExecutor(appContext)
     private val torchController = TorchController(appContext)
+    private val volumeController = VolumeController(appContext)
 
     private var activeAiJob: Job? = null
     private var shouldAutoListenAfterTts = false
     private var pendingContactLookupAfterPermission: String? = null
 
-    private val _uiState = MutableStateFlow(TofikUiState())
+    private val _uiState = MutableStateFlow(
+        TofikUiState(
+            isGrokKeyConfigured = aiRouter.isGrokConfigured(),
+            isAccessibilityEnabled = AccessibilityBridge.isServiceEnabledInSettings(appContext)
+        )
+    )
     val uiState: StateFlow<TofikUiState> = _uiState.asStateFlow()
 
     val historyMessages: StateFlow<List<ConversationMessageEntity>> =
@@ -120,7 +153,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         onPartialResult = { partial ->
             _uiState.value = _uiState.value.copy(
                 liveTranscript = partial,
-                statusHeadline = "Sun raha hoon...",
+                statusHeadline = "Sun rahi hoon...",
                 orbMode = OrbMode.LISTENING
             )
         },
@@ -133,62 +166,60 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = _uiState.value.copy(rmsLevel = rms)
         },
         onListeningStateChanged = { listening ->
+            val awaiting = _uiState.value.pendingSafetyAction != null
             if (listening) {
                 _uiState.value = _uiState.value.copy(
                     orbMode = OrbMode.LISTENING,
-                    statusHeadline = "Sun raha hoon...",
-                    statusSubtitle = if (_uiState.value.pendingCall != null) {
+                    statusHeadline = "Sun rahi hoon...",
+                    statusSubtitle = if (awaiting) {
                         "\"Haan\" ya \"Nahi\" bolein"
                     } else {
-                        "\"Hey Tofik\" ya apna sawal bolein"
+                        "\"Hey Tofik\" ya apna command bolein"
                     },
                     errorMessage = null
                 )
             } else if (_uiState.value.orbMode == OrbMode.LISTENING) {
                 _uiState.value = _uiState.value.copy(
-                    orbMode = if (_uiState.value.pendingCall != null) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
+                    orbMode = if (awaiting) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
                     rmsLevel = 0f,
-                    statusHeadline = if (_uiState.value.pendingCall != null) {
-                        "Kya main call kar doon?"
-                    } else {
-                        "Tap karke bolein"
-                    }
+                    statusHeadline = confirmHeadline(_uiState.value.pendingSafetyAction)
                 )
                 TofikWakeWordService.resume(appContext)
             }
         },
         onSpeechError = { message ->
             TofikWakeWordService.resume(appContext)
-            val awaitingCall = _uiState.value.pendingCall != null
+            val awaiting = _uiState.value.pendingSafetyAction != null
             _uiState.value = _uiState.value.copy(
-                orbMode = if (awaitingCall) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
+                orbMode = if (awaiting) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
                 rmsLevel = 0f,
-                statusHeadline = if (awaitingCall) "Kya main call kar doon?" else "Tap karke bolein",
+                statusHeadline = confirmHeadline(_uiState.value.pendingSafetyAction),
                 statusSubtitle = message
             )
         },
         onTtsStart = {
+            val awaiting = _uiState.value.pendingSafetyAction != null
             _uiState.value = _uiState.value.copy(
-                orbMode = if (_uiState.value.pendingCall != null) OrbMode.AWAITING_CONFIRM else OrbMode.SPEAKING,
-                statusHeadline = if (_uiState.value.pendingCall != null) "Kya main call kar doon?" else "Bol rahi hoon..."
+                orbMode = if (awaiting) OrbMode.AWAITING_CONFIRM else OrbMode.SPEAKING,
+                statusHeadline = if (awaiting) confirmHeadline(_uiState.value.pendingSafetyAction) else "Bol rahi hoon..."
             )
         },
         onTtsComplete = {
             val resumeListening = shouldAutoListenAfterTts
             shouldAutoListenAfterTts = false
-            val awaitingCall = _uiState.value.pendingCall != null
+            val awaiting = _uiState.value.pendingSafetyAction != null
             _uiState.value = _uiState.value.copy(
-                orbMode = if (awaitingCall) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
-                statusHeadline = if (awaitingCall) "Kya main call kar doon?" else "Tap karke bolein",
-                statusSubtitle = if (awaitingCall) {
-                    "Call karne ke liye Haan bolein ya Confirm tap karein"
+                orbMode = if (awaiting) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
+                statusHeadline = confirmHeadline(_uiState.value.pendingSafetyAction),
+                statusSubtitle = if (awaiting) {
+                    "\"Haan\" bolein ya button tap karein"
                 } else {
                     "Hindi ya English mein kuch bhi poochhein"
                 }
             )
             if (resumeListening && _uiState.value.permissions.microphone) {
                 viewModelScope.launch {
-                    delay(300L)
+                    delay(280L)
                     startVoiceListeningInternal()
                 }
             } else {
@@ -198,7 +229,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        refreshPermissions()
+        refreshPermissionsAndSystemState()
 
         viewModelScope.launch {
             settingsRepository.settingsFlow.collect { settings ->
@@ -220,6 +251,28 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             torchController.hasFlash.collect { has ->
                 _uiState.value = _uiState.value.copy(hasFlash = has)
+            }
+        }
+
+        viewModelScope.launch {
+            volumeController.volumePercent.collect { pct ->
+                _uiState.value = _uiState.value.copy(volumePercent = pct)
+            }
+        }
+
+        viewModelScope.launch {
+            volumeController.isMuted.collect { muted ->
+                _uiState.value = _uiState.value.copy(isMuted = muted)
+            }
+        }
+
+        viewModelScope.launch {
+            AccessibilityBridge.isConnected.collect { connected ->
+                val enabled = connected || AccessibilityBridge.isServiceEnabledInSettings(appContext)
+                _uiState.value = _uiState.value.copy(
+                    isAccessibilityEnabled = enabled,
+                    needsAccessibilityPrompt = if (enabled) false else _uiState.value.needsAccessibilityPrompt
+                )
             }
         }
 
@@ -254,24 +307,36 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshPermissions() {
+    private fun confirmHeadline(action: PendingSafetyAction?): String = when (action) {
+        is PendingSafetyAction.Call -> "Kya main call kar doon?"
+        is PendingSafetyAction.ScreenTap -> "Kya main '${action.label}' par tap kar doon?"
+        null -> "Tap karke bolein"
+    }
+
+    fun refreshPermissionsAndSystemState() {
         val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             isGranted(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             true
         }
-        val status = PermissionStatus(
-            microphone = isGranted(Manifest.permission.RECORD_AUDIO),
-            contacts = isGranted(Manifest.permission.READ_CONTACTS),
-            callPhone = isGranted(Manifest.permission.CALL_PHONE),
-            camera = isGranted(Manifest.permission.CAMERA),
-            notifications = notificationsGranted
+        volumeController.refresh()
+        val a11y = AccessibilityBridge.isServiceEnabledInSettings(appContext)
+        _uiState.value = _uiState.value.copy(
+            permissions = PermissionStatus(
+                microphone = isGranted(Manifest.permission.RECORD_AUDIO),
+                contacts = isGranted(Manifest.permission.READ_CONTACTS),
+                callPhone = isGranted(Manifest.permission.CALL_PHONE),
+                camera = isGranted(Manifest.permission.CAMERA),
+                notifications = notificationsGranted
+            ),
+            isAccessibilityEnabled = a11y,
+            needsAccessibilityPrompt = if (a11y) false else _uiState.value.needsAccessibilityPrompt,
+            isGrokKeyConfigured = aiRouter.isGrokConfigured()
         )
-        _uiState.value = _uiState.value.copy(permissions = status)
     }
 
     fun onPermissionResult(permission: String, granted: Boolean) {
-        refreshPermissions()
+        refreshPermissionsAndSystemState()
         when {
             permission == Manifest.permission.RECORD_AUDIO && granted -> {
                 _events.tryEmit(UiEvent.ShowMessage("Microphone permission enabled."))
@@ -338,7 +403,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             else -> {
-                refreshPermissions()
+                refreshPermissionsAndSystemState()
                 if (!_uiState.value.permissions.microphone) {
                     _events.tryEmit(UiEvent.RequestPermission(Manifest.permission.RECORD_AUDIO))
                     return
@@ -361,9 +426,10 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         shouldAutoListenAfterTts = false
         voiceEngine.stopSpeaking()
         voiceEngine.cancelListening()
+        val awaiting = _uiState.value.pendingSafetyAction != null
         _uiState.value = _uiState.value.copy(
-            orbMode = if (_uiState.value.pendingCall != null) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
-            statusHeadline = if (_uiState.value.pendingCall != null) "Kya main call kar doon?" else "Tap karke bolein"
+            orbMode = if (awaiting) OrbMode.AWAITING_CONFIRM else OrbMode.IDLE,
+            statusHeadline = confirmHeadline(_uiState.value.pendingSafetyAction)
         )
         TofikWakeWordService.resume(appContext)
     }
@@ -386,8 +452,8 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         if (cleaned.isEmpty()) return
 
         activeAiJob?.cancel()
-        val awaitingCall = _uiState.value.pendingCall != null
-        val command = CommandParser.parse(cleaned, awaitingCallConfirmation = awaitingCall)
+        val awaiting = _uiState.value.pendingSafetyAction != null
+        val command = CommandParser.parse(cleaned, awaitingConfirmation = awaiting)
 
         viewModelScope.launch {
             conversationRepository.addMessage(MessageSender.USER, cleaned, tag = tagForCommand(command))
@@ -403,43 +469,73 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
                     autoListenAfter = true
                 )
             }
-            VoiceCommand.ConfirmYes -> confirmPendingCall()
-            VoiceCommand.ConfirmNo -> cancelPendingCall()
-            VoiceCommand.OpenYouTube -> {
-                val res = deviceExecutor.openYouTube()
-                handleActionResult(res)
+            VoiceCommand.ConfirmYes -> confirmPendingAction()
+            VoiceCommand.ConfirmNo -> cancelPendingAction()
+            VoiceCommand.OpenYouTube -> handleActionResult(deviceExecutor.openYouTube())
+            is VoiceCommand.SearchYouTube -> handleActionResult(deviceExecutor.searchYouTube(command.query))
+            VoiceCommand.OpenYouTubeMusic -> handleActionResult(deviceExecutor.openYouTubeMusic())
+            is VoiceCommand.PlayYouTubeMusic -> handleActionResult(deviceExecutor.playOnYouTubeMusic(command.query))
+            is VoiceCommand.MediaControl -> handleActionResult(deviceExecutor.dispatchMediaAction(command.action))
+            VoiceCommand.OpenWhatsApp -> handleActionResult(deviceExecutor.openWhatsApp())
+            is VoiceCommand.OpenApp -> handleActionResult(deviceExecutor.openInstalledApp(command.appName))
+            VoiceCommand.TorchOn -> handleActionResult(torchController.setTorch(true))
+            VoiceCommand.TorchOff -> handleActionResult(torchController.setTorch(false))
+            is VoiceCommand.AdjustVolume -> handleActionResult(volumeController.adjust(command.action))
+            is VoiceCommand.SetVolumePercent -> handleActionResult(volumeController.setVolumePercent(command.percent))
+            is VoiceCommand.ScrollScreen -> handleScreenResult(AccessibilityBridge.performScroll(command.direction))
+            is VoiceCommand.SystemNavigate -> handleScreenResult(AccessibilityBridge.navigate(command.action))
+            is VoiceCommand.TypeScreenText -> handleScreenResult(AccessibilityBridge.typeText(command.text))
+            is VoiceCommand.TapScreenText -> handleTapCommand(command.label)
+            is VoiceCommand.OpenSettings -> handleActionResult(deviceExecutor.openSettings(command.section))
+            VoiceCommand.TellTime -> emitAssistantReply(deviceExecutor.getCurrentTimeSpeech(preferHindi), tag = "TIME")
+            VoiceCommand.TellDate -> emitAssistantReply(deviceExecutor.getCurrentDateSpeech(preferHindi), tag = "DATE")
+            is VoiceCommand.CallContact -> handleCallCommand(command.target)
+            is VoiceCommand.AiQuery -> askAi(command.text)
+        }
+    }
+
+    private fun handleTapCommand(label: String) {
+        if (!AccessibilityBridge.isServiceEnabledInSettings(appContext)) {
+            handleScreenResult(ScreenActionResult.ServiceDisabled)
+            return
+        }
+        if (CommandParser.isSensitiveTapLabel(label)) {
+            val action = PendingSafetyAction.ScreenTap(label)
+            _uiState.value = _uiState.value.copy(
+                pendingSafetyAction = action,
+                orbMode = OrbMode.AWAITING_CONFIRM,
+                statusHeadline = "Kya main '$label' par tap kar doon?",
+                statusSubtitle = "Sensitive action confirmation zaroori hai"
+            )
+            emitAssistantReply(
+                "यह एक महत्वपूर्ण एक्शन है। क्या मैं \"$label\" पर टैप कर दूँ?",
+                tag = "SCREEN",
+                autoListenAfter = true,
+                preserveConfirmMode = true
+            )
+        } else {
+            handleScreenResult(AccessibilityBridge.tapByText(label))
+        }
+    }
+
+    private fun handleScreenResult(result: ScreenActionResult) {
+        when (result) {
+            is ScreenActionResult.Success -> {
+                _uiState.value = _uiState.value.copy(needsAccessibilityPrompt = false)
+                emitAssistantReply(result.speech, tag = "SCREEN")
             }
-            is VoiceCommand.SearchYouTube -> {
-                val res = deviceExecutor.searchYouTube(command.query)
-                handleActionResult(res)
+            is ScreenActionResult.Failure -> {
+                emitAssistantReply(result.speech, tag = "SCREEN", isError = true)
             }
-            VoiceCommand.OpenWhatsApp -> {
-                val res = deviceExecutor.openWhatsApp()
-                handleActionResult(res)
-            }
-            VoiceCommand.TorchOn -> {
-                val res = torchController.setTorch(true)
-                handleActionResult(res)
-            }
-            VoiceCommand.TorchOff -> {
-                val res = torchController.setTorch(false)
-                handleActionResult(res)
-            }
-            is VoiceCommand.OpenSettings -> {
-                val res = deviceExecutor.openSettings(command.section)
-                handleActionResult(res)
-            }
-            VoiceCommand.TellTime -> {
-                emitAssistantReply(deviceExecutor.getCurrentTimeSpeech(preferHindi), tag = "TIME")
-            }
-            VoiceCommand.TellDate -> {
-                emitAssistantReply(deviceExecutor.getCurrentDateSpeech(preferHindi), tag = "DATE")
-            }
-            is VoiceCommand.CallContact -> {
-                handleCallCommand(command.target)
-            }
-            is VoiceCommand.AiQuery -> {
-                askAi(command.text)
+            ScreenActionResult.ServiceDisabled -> {
+                _uiState.value = _uiState.value.copy(
+                    needsAccessibilityPrompt = true,
+                    isAccessibilityEnabled = false
+                )
+                emitAssistantReply(
+                    "वॉयस स्क्रीन कंट्रोल (टैप, स्क्रॉल, टाइप) के लिए कृपया Settings में जाकर TOFIK AI Accessibility Service चालू करें।",
+                    tag = "SCREEN"
+                )
             }
         }
     }
@@ -466,8 +562,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _uiState.value = _uiState.value.copy(
-            pendingCall = resolved,
-            pendingCallTargetName = target,
+            pendingSafetyAction = PendingSafetyAction.Call(resolved),
             orbMode = OrbMode.AWAITING_CONFIRM,
             statusHeadline = "Kya main call kar doon?",
             statusSubtitle = "${resolved.displayName} • ${resolved.phoneNumber}"
@@ -481,32 +576,66 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun confirmPendingCall() {
-        val contact = _uiState.value.pendingCall ?: return
-        _uiState.value = _uiState.value.copy(
-            pendingCall = null,
-            pendingCallTargetName = null
-        )
-        val result = deviceExecutor.executeConfirmedCall(contact)
-        handleActionResult(result)
+    fun confirmPendingAction() {
+        val action = _uiState.value.pendingSafetyAction ?: return
+        _uiState.value = _uiState.value.copy(pendingSafetyAction = null)
+        when (action) {
+            is PendingSafetyAction.Call -> {
+                handleActionResult(deviceExecutor.executeConfirmedCall(action.contact))
+            }
+            is PendingSafetyAction.ScreenTap -> {
+                handleScreenResult(AccessibilityBridge.tapByText(action.label))
+            }
+        }
     }
 
-    fun cancelPendingCall() {
-        if (_uiState.value.pendingCall == null) return
+    fun cancelPendingAction() {
+        val action = _uiState.value.pendingSafetyAction ?: return
         _uiState.value = _uiState.value.copy(
-            pendingCall = null,
-            pendingCallTargetName = null,
+            pendingSafetyAction = null,
             orbMode = OrbMode.IDLE,
             statusHeadline = "Tap karke bolein",
-            statusSubtitle = "Call cancel kar di gayi"
+            statusSubtitle = "Action cancel kar diya gaya"
         )
-        emitAssistantReply("Theek hai, call cancel kar di gayi hai.", tag = "CALL")
+        val msg = when (action) {
+            is PendingSafetyAction.Call -> "Theek hai, call cancel kar di gayi hai."
+            is PendingSafetyAction.ScreenTap -> "Theek hai, \"${action.label}\" par tap cancel kar diya hai."
+        }
+        emitAssistantReply(msg, tag = if (action is PendingSafetyAction.Call) "CALL" else "SCREEN")
     }
 
+    // Mini Control Strip direct actions
     fun toggleTorch() {
-        val target = !_uiState.value.isTorchOn
-        val res = torchController.setTorch(target)
-        handleActionResult(res)
+        handleActionResult(torchController.setTorch(!_uiState.value.isTorchOn))
+    }
+
+    fun mediaPrev() {
+        handleActionResult(deviceExecutor.dispatchMediaAction(MediaAction.PREVIOUS))
+    }
+
+    fun mediaPlayPause() {
+        handleActionResult(deviceExecutor.dispatchMediaAction(MediaAction.PLAY_PAUSE))
+    }
+
+    fun mediaNext() {
+        handleActionResult(deviceExecutor.dispatchMediaAction(MediaAction.NEXT))
+    }
+
+    fun volumeUp() {
+        volumeController.adjust(VolumeAction.UP)
+    }
+
+    fun volumeDown() {
+        volumeController.adjust(VolumeAction.DOWN)
+    }
+
+    fun toggleMute() {
+        val action = if (_uiState.value.isMuted) VolumeAction.UNMUTE else VolumeAction.MUTE
+        volumeController.adjust(action)
+    }
+
+    fun openAccessibilitySettings() {
+        AccessibilityBridge.openAccessibilitySettings(appContext)
     }
 
     fun openBatteryOptimizationSettings() {
@@ -519,12 +648,8 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleActionResult(result: ActionResult) {
         when (result) {
-            is ActionResult.Success -> {
-                emitAssistantReply(result.speech, tag = result.tag)
-            }
-            is ActionResult.Failure -> {
-                emitAssistantReply(result.speech, tag = result.tag, isError = true)
-            }
+            is ActionResult.Success -> emitAssistantReply(result.speech, tag = result.tag)
+            is ActionResult.Failure -> emitAssistantReply(result.speech, tag = result.tag, isError = true)
             is ActionResult.NeedsPermission -> {
                 emitAssistantReply(result.speech, tag = "PERMISSION")
                 _events.tryEmit(UiEvent.RequestPermission(result.permission))
@@ -539,49 +664,46 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
                 orbMode = OrbMode.THINKING,
                 isStreaming = true,
                 statusHeadline = "Soch rahi hoon...",
-                statusSubtitle = "AI se jawab aa raha hai",
+                statusSubtitle = "${_uiState.value.activeAiBadge} se jawab aa raha hai",
                 errorMessage = null,
-                latestAssistantTag = "AI"
+                latestAssistantTag = _uiState.value.activeAiBadge
             )
             try {
                 val recent = conversationRepository.getRecentMessages(limit = 10)
                     .dropLastWhile { it.sender == MessageSender.USER.name && it.text == prompt }
-                val reply = aiRepository.streamReply(
+
+                val result = aiRouter.streamReply(
+                    mode = _uiState.value.settings.aiEngineMode,
                     userPrompt = prompt,
                     recentHistory = recent,
                     languageMode = _uiState.value.settings.languageMode,
-                    onPartialText = { partial ->
+                    onPartialText = { partial, engineTag ->
                         _uiState.value = _uiState.value.copy(
                             latestAssistantText = partial,
-                            latestAssistantTag = "AI",
+                            latestAssistantTag = engineTag,
                             statusHeadline = "Jawab mil raha hai...",
                             isStreaming = true
                         )
                     }
                 )
-                if (reply.isNotBlank()) {
+
+                if (result.text.isNotBlank()) {
                     _uiState.value = _uiState.value.copy(isStreaming = false)
                     emitAssistantReply(
-                        text = reply,
-                        tag = "AI",
+                        text = result.text,
+                        tag = result.engineTag,
                         autoListenAfter = _uiState.value.settings.continuousConversation
                     )
                 } else {
-                    _uiState.value = _uiState.value.copy(
-                        isStreaming = false,
-                        orbMode = OrbMode.ERROR,
-                        errorMessage = "AI ne khali jawab bheja. Kripya dubara poochhein.",
-                        statusHeadline = "Jawab nahi mila"
-                    )
+                    showAiError("AI ne khali jawab bheja. Kripya dubara poochhein.")
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI request timed out", e)
-                val msg = "Internet slow hone ke karan jawab mein zyada samay lag gaya. Kripya dubara try karein."
-                showAiError(msg)
+                showAiError("Internet slow hone ke karan jawab mein zyada samay lag gaya. Kripya dubara try karein.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Firebase AI error", e)
+                Log.e(TAG, "AI error", e)
                 val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "AI se connect nahi ho saka. Internet connection check karein."
                 showAiError(msg)
@@ -632,7 +754,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
             voiceEngine.speak(text)
         } else if (autoListenAfter && _uiState.value.permissions.microphone) {
             viewModelScope.launch {
-                delay(300L)
+                delay(280L)
                 startVoiceListeningInternal()
             }
         }
@@ -641,18 +763,26 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
     private fun tagForCommand(command: VoiceCommand): String = when (command) {
         VoiceCommand.WakeOnly -> "WAKE"
         VoiceCommand.OpenYouTube, is VoiceCommand.SearchYouTube -> "YOUTUBE"
+        VoiceCommand.OpenYouTubeMusic, is VoiceCommand.PlayYouTubeMusic, is VoiceCommand.MediaControl -> "MUSIC"
         VoiceCommand.OpenWhatsApp -> "WHATSAPP"
+        is VoiceCommand.OpenApp -> "APP"
         is VoiceCommand.CallContact, VoiceCommand.ConfirmYes, VoiceCommand.ConfirmNo -> "CALL"
         VoiceCommand.TorchOn, VoiceCommand.TorchOff -> "TORCH"
+        is VoiceCommand.AdjustVolume, is VoiceCommand.SetVolumePercent -> "VOLUME"
+        is VoiceCommand.ScrollScreen, is VoiceCommand.SystemNavigate, is VoiceCommand.TapScreenText, is VoiceCommand.TypeScreenText -> "SCREEN"
         is VoiceCommand.OpenSettings -> "SETTINGS"
         VoiceCommand.TellTime -> "TIME"
         VoiceCommand.TellDate -> "DATE"
-        is VoiceCommand.AiQuery -> "AI"
+        is VoiceCommand.AiQuery -> _uiState.value.activeAiBadge
     }
 
     // Settings actions
     fun setLanguageMode(mode: LanguageMode) {
         viewModelScope.launch { settingsRepository.setLanguageMode(mode) }
+    }
+
+    fun setAiEngineMode(mode: AiEngineMode) {
+        viewModelScope.launch { settingsRepository.setAiEngineMode(mode) }
     }
 
     fun setContinuousConversation(enabled: Boolean) {
@@ -667,7 +797,7 @@ class TofikViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.setWakeWordEnabled(enabled)
             if (enabled) {
-                refreshPermissions()
+                refreshPermissionsAndSystemState()
                 val missing = mutableListOf<String>()
                 if (!_uiState.value.permissions.microphone) missing.add(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !_uiState.value.permissions.notifications) {
