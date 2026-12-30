@@ -1,0 +1,6 @@
+{
+  "name": "TOFIK AI",
+  "description": "Personal Hindi and English voice assistant with AI conversation, safe calling confirmation, torch control, and YouTube and WhatsApp commands.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

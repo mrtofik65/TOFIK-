@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tofik_window_bg">#040A06</color>
+    <color name="tofik_emerald">#00E676</color>
+    <color name="tofik_surface">#0B150E</color>
+</resources>
